@@ -1,14 +1,26 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, Page } from '@playwright/test';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { AddressInfo } from 'net';
 
-// The Miniatures Cabinet page (miniatures/ on the website) and its banner on the home page.
-// These run on the local copy of the website, served by a tiny web server here, because the page
-// loads its squads from data/squads.json and browsers won't do that from a file:
+// The Miniatures Cabinet page (miniatures/, tabs History, Fantasy, Tanks, Planes), its home page banner,
+// and the same carousel on the portfolio's cars page (otherprojects/cars.html).
+// These run on the local copy of the website, served by a tiny web server here, because the pages
+// load their data.json files and browsers won't do that from a file:
 //   npx playwright test miniatures --headed
 const SITE = path.resolve(__dirname, '..', '..', '..', 'Azure', 'HarrierCarrierWebsite');
+
+// The tabs, and where each one's data file is
+const TABS = ['history', 'fantasy', 'tanks', 'planes'];
+const dataFile = (tab: string) => path.join(SITE, 'miniatures', tab, 'data.json');
+const CARS_DATA = path.join(SITE, 'assets', 'cars', 'data.json');
+
+// Read a data file's items
+function readItems(file: string): any[] {
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return data.items || data.squads || data;
+}
 
 // What each file ending is served as
 const TYPES: Record<string, string> = {
@@ -43,6 +55,23 @@ test.afterAll(async () => {
   await new Promise(done => server.close(done));
 });
 
+// Wait until a picture has loaded
+async function expectLoaded(page: Page, selector: string) {
+  const img = page.locator(selector).first();
+  await img.scrollIntoViewIfNeeded();
+  await expect.poll(() => img.evaluate(e => (e as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+}
+
+// Click the centre card and wait for its details
+async function openCentre(page: Page) {
+  const centre = page.locator('.cabinet .card.on');
+  await expect(centre).toHaveCount(1);
+  const name = await centre.locator('.plate b').textContent();
+  await centre.click();
+  await expect(page.locator('.cabinet .info')).toBeVisible();
+  await expect(page.locator('.cabinet .i-name')).toHaveText(name || '');
+}
+
 test.describe('Miniatures Cabinet (local copy)', () => {
 
   test('the home page has the Miniatures banner, it loads, and it opens the page', async ({ page }) => {
@@ -52,64 +81,113 @@ test.describe('Miniatures Cabinet (local copy)', () => {
     await link.scrollIntoViewIfNeeded();
     await expect(link).toHaveAttribute('href', 'miniatures/');
     // Its picture loaded
-    const img = link.locator('img');
-    await expect.poll(() => img.evaluate(e => (e as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-    // Clicking it opens the cabinet
+    await expectLoaded(page, 'a.miniatures-panel img');
+    // Clicking it opens the cabinet on the History tab
     await link.click();
-    await expect(page).toHaveURL(/\/miniatures\/$/);
+    await expect(page).toHaveURL(/\/miniatures\/\?tab=history$/);
     await expect(page.locator('h1')).toHaveText('The Miniatures Cabinet');
+    await expect(page.locator('[role=tab][aria-selected=true]')).toHaveText('History');
   });
 
-  test('every squad has a card in the carousel and a bar in the time row', async ({ page }) => {
-    // How many squads the data has
-    const data = JSON.parse(fs.readFileSync(path.join(SITE, 'miniatures', 'data', 'squads.json'), 'utf8'));
-    const squads = data.squads || data;
-    await page.goto(base + '/miniatures/');
-    // One card and one time bar for each
-    await expect(page.locator('#stage .card')).toHaveCount(squads.length);
-    await expect(page.locator('#track .bar')).toHaveCount(squads.length);
-  });
+  for (const tab of TABS) {
+    test(`${tab} tab: a card for every model, the row under it, and the first picture loads`, async ({ page }) => {
+      const items = readItems(dataFile(tab));
+      await page.goto(base + '/miniatures/');
+      // Choose the tab: it lights up and goes in the address
+      await page.locator(`[role=tab][data-tab="${tab}"]`).click();
+      await expect(page.locator(`[role=tab][data-tab="${tab}"]`)).toHaveAttribute('aria-selected', 'true');
+      await expect(page).toHaveURL(new RegExp(`\\?tab=${tab}$`));
+      // One card per model
+      await expect(page.locator('.cabinet .card')).toHaveCount(items.length);
+      // The row: a bar per model for years; a band per group and army for fantasy
+      if (tab === 'fantasy') {
+        const groups = new Set(items.map(i => i.group)).size;
+        const armies = new Set(items.filter(i => i.army).map(i => i.army)).size;
+        await expect(page.locator('.cabinet .bar')).toHaveCount(groups + armies);
+      } else {
+        await expect(page.locator('.cabinet .bar')).toHaveCount(items.length);
+      }
+      // The centre card's picture loads
+      await expectLoaded(page, '.cabinet .card.on img');
+    });
+  }
 
-  test('every thumbnail and main picture named in the data is in the folders', async () => {
-    // Each squad's thumb and photos must exist under miniatures/
-    const data = JSON.parse(fs.readFileSync(path.join(SITE, 'miniatures', 'data', 'squads.json'), 'utf8'));
-    const squads = data.squads || data;
+  test('every thumbnail and photo named in the data files is there', async () => {
     const missing: string[] = [];
-    for (const s of squads) {
-      // The thumbnail
-      if (!fs.existsSync(path.join(SITE, 'miniatures', s.thumb))) missing.push(s.thumb);
-      // The main pictures
-      for (const img of s.images || []) {
-        if (!fs.existsSync(path.join(SITE, 'miniatures', img))) missing.push(img);
+    // Each tab, and the cars
+    const files = TABS.map(dataFile).concat([CARS_DATA]);
+    for (const file of files) {
+      const folder = path.dirname(file);
+      for (const item of readItems(file)) {
+        // The thumbnail
+        if (!fs.existsSync(path.join(folder, item.thumb))) missing.push(path.join(folder, item.thumb));
+        // The photos
+        for (const photo of item.images || []) {
+          const src = typeof photo === 'string' ? photo : photo.src;
+          if (!fs.existsSync(path.join(folder, src))) missing.push(path.join(folder, src));
+        }
       }
     }
     expect(missing).toEqual([]);
   });
 
-  test('clicking the centre squad opens its details with its photos', async ({ page }) => {
-    await page.goto(base + '/miniatures/');
-    // The centre card's thumbnail loads
-    const centre = page.locator('#stage .card.on');
-    await expect(centre).toHaveCount(1);
-    await expect.poll(() => centre.locator('img').evaluate(e => (e as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-    // Click it: the details open under the time row with its name
-    const name = await centre.locator('.plate b').textContent();
-    await centre.click();
-    await expect(page.locator('#info')).toBeVisible();
-    await expect(page.locator('#iName')).toHaveText(name || '');
-    // Its gallery photos load
-    const photos = page.locator('#gal img');
-    expect(await photos.count()).toBeGreaterThan(0);
-    for (const img of await photos.all()) {
-      await img.scrollIntoViewIfNeeded();
-      await expect.poll(() => img.evaluate(e => (e as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-    }
+  test('History: clicking the centre model opens its details, photos and map', async ({ page }) => {
+    await page.goto(base + '/miniatures/?tab=history');
+    await openCentre(page);
+    // Its photos load
+    expect(await page.locator('.cabinet .strip img').count()).toBeGreaterThan(0);
+    await expectLoaded(page, '.cabinet .strip img');
+    // History models have countries, so the map shows
+    await expect(page.locator('.cabinet .mapcol')).toBeVisible();
+  });
+
+  test('Fantasy: no map, and the centre model lights up its game and army bands', async ({ page }) => {
+    await page.goto(base + '/miniatures/?tab=fantasy');
+    // The first model is Warhammer: its game band is lit
+    await expect(page.locator('.cabinet .bar.on', { hasText: 'Warhammer' })).toHaveCount(1);
+    // Its details have no map
+    await openCentre(page);
+    await expect(page.locator('.cabinet .mapcol')).toBeHidden();
+    // Models with no army sit under General fantasy
+    await expect(page.locator('.cabinet .bar', { hasText: 'General fantasy' })).toHaveCount(1);
+  });
+
+  test('an address with a tab and a model opens on that model', async ({ page }) => {
+    const tiger = readItems(dataFile('tanks')).find(i => i.id === 'tiger-i');
+    await page.goto(base + '/miniatures/?tab=tanks#tiger-i');
+    await expect(page.locator('[role=tab][aria-selected=true]')).toHaveText('Tanks');
+    await expect(page.locator('.cabinet .card.on .plate b')).toHaveText(tiger.name);
   });
 
   test('the home link goes back to the home page', async ({ page }) => {
     await page.goto(base + '/miniatures/');
-    // The link in the header
     await page.locator('header a.home').click();
     await expect(page).toHaveURL(base + '/');
+  });
+});
+
+test.describe('Cars carousel on the portfolio (local copy)', () => {
+
+  test('the portfolio links to the cars page and the models page', async ({ page }) => {
+    await page.goto(base + '/portfolio.html');
+    await expect(page.locator('#other-projects a[href="otherprojects/cars.html"]')).toHaveCount(1);
+    await expect(page.locator('#other-projects a[href="miniatures/"]')).toHaveCount(1);
+    // The cars link opens the cars page
+    await page.locator('#other-projects a[href="otherprojects/cars.html"]').click();
+    await expect(page.locator('h1')).toHaveText('Classic, kit cars and other mechanicals');
+  });
+
+  test('a card for every car, a years bar each, and the centre car opens with its photo', async ({ page }) => {
+    const cars = readItems(CARS_DATA);
+    await page.goto(base + '/otherprojects/cars.html');
+    // One card and one bar per car
+    await expect(page.locator('.cabinet .card')).toHaveCount(cars.length);
+    await expect(page.locator('.cabinet .bar')).toHaveCount(cars.length);
+    // The centre car's picture loads, and its details open with the photo
+    await expectLoaded(page, '.cabinet .card.on img');
+    await openCentre(page);
+    await expectLoaded(page, '.cabinet .strip img');
+    // Cars have no countries, so no map
+    await expect(page.locator('.cabinet .mapcol')).toBeHidden();
   });
 });
