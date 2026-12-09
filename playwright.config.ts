@@ -13,6 +13,8 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './tests',
+  /* These test the local copy of the website, which GitHub doesn't have: run them on the PC only */
+  testIgnore: process.env.CI ? ['**/miniatures.spec.ts', '**/split-panels.spec.ts'] : [],
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */
