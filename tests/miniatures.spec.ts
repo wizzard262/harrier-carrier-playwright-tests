@@ -62,12 +62,11 @@ async function expectLoaded(page: Page, selector: string) {
   await expect.poll(() => img.evaluate(e => (e as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 }
 
-// Click the centre card and wait for its details
-async function openCentre(page: Page) {
+// The details panel shows the centre card's item, without clicking anything
+async function expectCentreDetails(page: Page) {
   const centre = page.locator('.cabinet .card.on');
   await expect(centre).toHaveCount(1);
   const name = await centre.locator('.plate b').textContent();
-  await centre.click();
   await expect(page.locator('.cabinet .info')).toBeVisible();
   await expect(page.locator('.cabinet .i-name')).toHaveText(name || '');
 }
@@ -131,9 +130,9 @@ test.describe('Miniatures Cabinet (local copy)', () => {
     expect(missing).toEqual([]);
   });
 
-  test('History: clicking the centre model opens its details, photos and map', async ({ page }) => {
+  test('History: the centre model shows its details, photos and map without a click', async ({ page }) => {
     await page.goto(base + '/miniatures/?tab=history');
-    await openCentre(page);
+    await expectCentreDetails(page);
     // Its photos load
     expect(await page.locator('.cabinet .strip img').count()).toBeGreaterThan(0);
     await expectLoaded(page, '.cabinet .strip img');
@@ -141,12 +140,47 @@ test.describe('Miniatures Cabinet (local copy)', () => {
     await expect(page.locator('.cabinet .mapcol')).toBeVisible();
   });
 
+  test('the details follow the carousel and the tabs, and clicking the centre model leaves them showing', async ({ page }) => {
+    await page.goto(base + '/miniatures/?tab=history');
+    await expectCentreDetails(page);
+    // Move on one: the details change to the new centre model
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('.cabinet .card.on')).toHaveAttribute('data-i', '1');
+    await expectCentreDetails(page);
+    // Clicking the centre model, or pressing Escape, doesn't hide them
+    await page.locator('.cabinet .card.on').click();
+    await page.keyboard.press('Escape');
+    await expectCentreDetails(page);
+    // Another tab: its own first model's details
+    const tanks = readItems(dataFile('tanks'));
+    await page.locator('[role=tab][data-tab="tanks"]').click();
+    await expect(page.locator('.cabinet .card')).toHaveCount(tanks.length);
+    await expectCentreDetails(page);
+    const shownName = await page.locator('.cabinet .i-name').textContent();
+    expect(tanks.map(i => i.name)).toContain(shownName);
+  });
+
+  test('History runs through both world wars and Chernobyl to the modern mercenaries', async ({ page }) => {
+    const items = readItems(dataFile('history'));
+    await page.goto(base + '/miniatures/?tab=history#mercenary-special-forces');
+    // The mercenaries are the last card, and have no countries, so no map
+    await expect(page.locator('.cabinet .card.on')).toHaveAttribute('data-i', String(items.length - 1));
+    await expectCentreDetails(page);
+    await expect(page.locator('.cabinet .mapcol')).toBeHidden();
+    // Chernobyl is the one before
+    const beforeLast = page.locator(`.cabinet .card[data-i="${items.length - 2}"] .plate b`);
+    await expect(beforeLast).toHaveText('Chernobyl Liquidators');
+    // So many squads share the war years that the bars must share lanes, or the details get pushed off screen
+    const rowHeight = await page.locator('.cabinet .time').evaluate(e => e.clientHeight);
+    expect(rowHeight).toBeLessThan(220);
+  });
+
   test('Fantasy: no map, and the centre model lights up its game and army bands', async ({ page }) => {
     await page.goto(base + '/miniatures/?tab=fantasy');
     // The first model is Warhammer: its game band is lit
     await expect(page.locator('.cabinet .bar.on', { hasText: 'Warhammer' })).toHaveCount(1);
     // Its details have no map
-    await openCentre(page);
+    await expectCentreDetails(page);
     await expect(page.locator('.cabinet .mapcol')).toBeHidden();
     // Models with no army sit under General fantasy
     await expect(page.locator('.cabinet .bar', { hasText: 'General fantasy' })).toHaveCount(1);
@@ -157,6 +191,8 @@ test.describe('Miniatures Cabinet (local copy)', () => {
     await page.goto(base + '/miniatures/?tab=tanks#tiger-i');
     await expect(page.locator('[role=tab][aria-selected=true]')).toHaveText('Tanks');
     await expect(page.locator('.cabinet .card.on .plate b')).toHaveText(tiger.name);
+    // With its details showing
+    await expectCentreDetails(page);
   });
 
   test('the home link goes back to the home page', async ({ page }) => {
@@ -177,15 +213,15 @@ test.describe('Cars carousel on the portfolio (local copy)', () => {
     await expect(page.locator('h1')).toHaveText('Classic, kit cars and other mechanicals');
   });
 
-  test('a card for every car, a years bar each, and the centre car opens with its photo', async ({ page }) => {
+  test('a card for every car, a years bar each, and the centre car shows its details and photo', async ({ page }) => {
     const cars = readItems(CARS_DATA);
     await page.goto(base + '/otherprojects/cars.html');
     // One card and one bar per car
     await expect(page.locator('.cabinet .card')).toHaveCount(cars.length);
     await expect(page.locator('.cabinet .bar')).toHaveCount(cars.length);
-    // The centre car's picture loads, and its details open with the photo
+    // The centre car's picture loads, and its details show with the photo
     await expectLoaded(page, '.cabinet .card.on img');
-    await openCentre(page);
+    await expectCentreDetails(page);
     await expectLoaded(page, '.cabinet .strip img');
     // Cars have no countries, so no map
     await expect(page.locator('.cabinet .mapcol')).toBeHidden();
