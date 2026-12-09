@@ -195,6 +195,28 @@ test.describe('Miniatures Cabinet (local copy)', () => {
     await expectCentreDetails(page);
   });
 
+  test('sound is on by default, starts at the first click, and turning it off is remembered', async ({ page }) => {
+    // Keep hold of the page's audio, to see if it's running
+    await page.addInitScript(() => {
+      const RealAudio = window.AudioContext;
+      window.AudioContext = class extends RealAudio {
+        constructor() { super(); (window as any).testAudio = this; }
+      };
+    });
+    await page.goto(base + '/miniatures/');
+    // On without touching anything
+    await expect(page.locator('#snd')).toHaveText('🔊 Sound on');
+    await expect(page.locator('#snd')).toHaveAttribute('aria-pressed', 'true');
+    // The first click on the page starts the audio
+    await page.locator('h1').click();
+    await expect.poll(() => page.evaluate(() => (window as any).testAudio?.state)).toBe('running');
+    // Turned off, it stays off next visit
+    await page.locator('#snd').click();
+    await expect(page.locator('#snd')).toHaveText('🔇 Sound off');
+    await page.reload();
+    await expect(page.locator('#snd')).toHaveText('🔇 Sound off');
+  });
+
   test('the home link goes back to the home page', async ({ page }) => {
     await page.goto(base + '/miniatures/');
     await page.locator('header a.home').click();
